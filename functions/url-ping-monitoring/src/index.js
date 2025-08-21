@@ -19,6 +19,8 @@ along with Loopr.  If not, see <https://www.gnu.org/licenses/>.
 
 import { Client, Databases, Query, Messaging, ID, Users } from 'node-appwrite';
 import fetch from 'node-fetch';
+// import https from 'https';
+import tls from 'tls';
 
 export default async function ({ res }) {
 	console.log('=== PING MONITORING FUNCTION STARTED ===');
@@ -128,8 +130,10 @@ async function processBatch(databases, urlDocuments, messaging, users) {
 		const chunk = urlDocuments.slice(i, i + PARALLEL_CHUNK_SIZE);
 
 		try {
-			// Ping URLs in parallel
-			const pingResults = await Promise.all(chunk.map((doc) => pingUrl(doc.url, doc.$id)));
+			// Ping URLs in parallel with TLS monitoring
+            const pingResults = await Promise.all(
+                chunk.map((doc) => pingUrl(doc.url, doc.$id, doc.tlsMonitoring))
+            );
 
 			// Group results and updates for this chunk
 			const resultsByUser = {};
@@ -139,7 +143,12 @@ async function processBatch(databases, urlDocuments, messaging, users) {
 				const urlDoc = chunk.find((doc) => doc.$id === result.urlId);
 				if (!urlDoc) continue;
 
-				// EMAIL NOTIFICATIONS (using appwrite messaging)
+				// Check for TLS certificate expiry alerts
+                if (result.tlsInfo && result.tlsInfo.isExpiringSoon) {
+                    await sendTLSExpiryNotification(databases, messaging, users, urlDoc, result.tlsInfo);
+                }
+
+				// EMAIL NOTIFICATIONS for HTTP failures (using appwrite messaging)
 
 				// Check if this is a new failure and user wants notifications
 				// if (!result.success && urlDoc.lastPingStatus === 'success') {
@@ -166,8 +175,10 @@ async function processBatch(databases, urlDocuments, messaging, users) {
 
 				// Create log entry
 				const logMessage = result.success
-					? `Ping successful (${result.status}) - ${result.responseTime}ms`
-					: `Ping failed (${result.status || 'timeout'}) - ${result.error || 'Unknown error'}`;
+                    ? `Ping successful (${result.status}) - ${result.responseTime}ms${
+                          result.tlsInfo ? ` | TLS expires in ${result.tlsInfo.daysUntilExpiry} days` : ''
+                      }`
+                    : `Ping failed (${result.status || 'timeout'}) - ${result.error || 'Unknown error'}`;
 
 				const logType = result.success ? 'success' : 'error';
 
@@ -183,29 +194,44 @@ async function processBatch(databases, urlDocuments, messaging, users) {
 				const MAX_LOGS = parseInt(process.env.MAX_LOGS_PER_URL) || 100;
 				const updatedLogs = [...existingLogs, newLog].slice(-MAX_LOGS);
 
-				console.log('Debug URL update data:', {
-					urlId: urlDoc.$id,
-					originalTimestamp: result.timestamp,
-					convertedTimestamp: new Date(result.timestamp).toISOString(),
-					success: result.success,
-					status: result.status,
-					responseTime: result.responseTime
-				});
+				// Prepare update data including TLS info
+                const updateData = {
+                    lastPingTime: new Date(result.timestamp).toISOString(),
+                    lastPingStatus: result.success ? 'success' : 'error',
+                    lastPingStatusCode: parseInt(result.status) || 0,
+                    lastResponseTime: parseInt(result.responseTime) || 0,
+                    nextPingTime: calculateNextPingTime(urlDoc.pingInterval || 15),
+                    successCount: (parseInt(urlDoc.successCount) || 0) + (result.success ? 1 : 0),
+                    totalPings: (parseInt(urlDoc.totalPings) || 0) + 1,
+                    lastError: result.error || null,
+                    logs: JSON.stringify(updatedLogs)
+                };
 
-				urlUpdates.push({
-					id: urlDoc.$id,
-					data: {
-						lastPingTime: new Date(result.timestamp).toISOString(),
-						lastPingStatus: result.success ? 'success' : 'error',
-						lastPingStatusCode: parseInt(result.status) || 0,
-						lastResponseTime: parseInt(result.responseTime) || 0,
-						nextPingTime: calculateNextPingTime(urlDoc.pingInterval || 15),
-						successCount: (parseInt(urlDoc.successCount) || 0) + (result.success ? 1 : 0),
-						totalPings: (parseInt(urlDoc.totalPings) || 0) + 1,
-						lastError: result.error || null,
-						logs: JSON.stringify(updatedLogs)
-					}
-				});
+                // Add TLS data if available
+                if (result.tlsInfo) {
+                    updateData.tlsExpiryDate = result.tlsInfo.expiryDate;
+                    updateData.tlsDaysUntilExpiry = result.tlsInfo.daysUntilExpiry;
+                    updateData.tlsIssuer = result.tlsInfo.issuer;
+                }
+
+				// Debug log for URL update data
+                console.log('Debug URL update data:', {
+                    urlId: urlDoc.$id,
+                    url: urlDoc.url,
+                    updateData,
+                    originalTimestamp: result.timestamp,
+                    convertedTimestamp: new Date(result.timestamp).toISOString(),
+                    success: result.success,
+                    status: result.status,
+                    responseTime: result.responseTime,
+                    tlsMonitoring: urlDoc.tlsMonitoring,
+                    tlsInfo: result.tlsInfo || null
+                });
+
+                urlUpdates.push({
+                    id: urlDoc.$id,
+                    data: updateData
+                });
 			}
 
 			// Collect instead of immediately storing
@@ -251,14 +277,77 @@ function calculateNextPingTime(pingInterval) {
 	return isoString;
 }
 
+// Function to check TLS certificate
+async function checkTLSCertificate(url) {
+    try {
+        const urlObj = new URL(url);
+        
+        // Only check HTTPS URLs
+        if (urlObj.protocol !== 'https:') {
+            return null;
+        }
+
+		return new Promise((resolve) => {
+			const options = {
+				host: urlObj.hostname,
+				port: urlObj.port || 443,
+				servername: urlObj.hostname,
+				rejectUnauthorized: false // We want to check even invalid certs
+			};
+
+            const socket = tls.connect(options, () => {
+                const cert = socket.getPeerCertificate();
+                
+                if (!cert || Object.keys(cert).length === 0) {
+                    socket.destroy();
+                    resolve(null);
+                    return;
+                }
+
+                const expiryDate = new Date(cert.valid_to);
+                const now = new Date();
+                const daysUntilExpiry = Math.ceil((expiryDate - now) / (1000 * 60 * 60 * 24));
+
+                const tlsInfo = {
+                    expiryDate: expiryDate.toISOString(),
+                    daysUntilExpiry: daysUntilExpiry,
+                    issuer: cert.issuer?.CN || cert.issuer?.O || 'Unknown',
+                    subject: cert.subject?.CN || 'Unknown',
+                    valid: expiryDate > now,
+                    isExpiringSoon: daysUntilExpiry <= 30 // Alert if expiring within 30 days
+                };
+
+                socket.destroy();
+                resolve(tlsInfo);
+            });
+
+            socket.on('error', (error) => {
+                console.warn(`TLS check failed for ${url}:`, error.message);
+                socket.destroy();
+                resolve(null);
+            });
+
+            socket.setTimeout(10000, () => {
+                socket.destroy();
+                resolve(null);
+            });
+        });
+    } catch (error) {
+        console.warn(`TLS certificate check error for ${url}:`, error.message);
+        return null;
+    }
+}
+
+
 // Function to ping a URL
-async function pingUrl(url, urlId) {
+async function pingUrl(url, urlId, tlsMonitoring = false) {
     const startTime = Date.now();
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30000); // 30s timeout
 
     try {
+		// Perform HTTP check
         const response = await fetch(url, {
             method: 'GET',
             headers: {
@@ -270,6 +359,12 @@ async function pingUrl(url, urlId) {
 
         const responseTime = Date.now() - startTime;
 
+		// Perform TLS check if enabled
+        let tlsInfo = null;
+        if (tlsMonitoring) {
+            tlsInfo = await checkTLSCertificate(url);
+        }
+
         return {
             urlId,
             url,
@@ -277,12 +372,20 @@ async function pingUrl(url, urlId) {
             success: response.ok,
             responseTime,
             timestamp: new Date().toISOString(),
-            error: null
+            error: null,
+			tlsInfo
         };
     } catch (error) {
         clearTimeout(timeout);
         const responseTime = Date.now() - startTime;
         console.error('Ping error:', error);
+
+		// Still try TLS check even if HTTP fails
+        let tlsInfo = null;
+        if (tlsMonitoring) {
+            tlsInfo = await checkTLSCertificate(url);
+        }
+
         return {
             urlId,
             url,
@@ -290,7 +393,8 @@ async function pingUrl(url, urlId) {
             success: false,
             responseTime,
             timestamp: new Date().toISOString(),
-            error: error.message
+            error: error.message,
+			tlsInfo
         };
     }
 }
@@ -637,4 +741,82 @@ async function sendFailureNotification(databases, messaging, users, urlDoc, resu
 		console.error('Failed to send notification:', error);
 		// Don't throw - continue processing other URLs
 	}
+}
+
+// Add TLS expiry notification function (EMAIL NOTIFICATIONS)
+async function sendTLSExpiryNotification(databases, messaging, users, urlDoc, tlsInfo) {
+    try {
+        let userEmail;
+        try {
+            const user = await users.get(urlDoc.userId);
+            userEmail = user.email;
+
+            if (!userEmail) {
+                console.log(`No email found for user ${urlDoc.userId}`);
+                return;
+            }
+        } catch (userError) {
+            console.error(`Failed to get user ${urlDoc.userId}:`, userError);
+            return;
+        }
+
+        const subject = `🔒 TLS Certificate Expiry Alert: ${urlDoc.name || urlDoc.url}`;
+        const htmlContent = `
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+                <h3 style="color: #f59e0b;">TLS Certificate Expiring Soon</h3>
+                <p>The TLS certificate for one of your monitored URLs is expiring soon.</p>
+                
+                <div style="height: 24px;"></div>
+
+                <div style="background: #fef3c7; padding: 16px; border-radius: 8px; margin: 16px 0; border-left: 4px solid #f59e0b;">
+                    <p><strong>URL:</strong> ${urlDoc.url}</p>
+                    <p><strong>Name:</strong> ${urlDoc.name || 'Unnamed URL'}</p>
+                    <p><strong>Certificate Issuer:</strong> ${tlsInfo.issuer}</p>
+                    <p><strong>Expires in:</strong> ${tlsInfo.daysUntilExpiry} days</p>
+                    <p><strong>Expiry Date:</strong> ${new Date(tlsInfo.expiryDate).toLocaleDateString()}</p>
+                </div>
+                
+                <p>Please renew your TLS certificate before it expires to avoid service disruption.</p>
+                
+                <p><a href="${process.env.APP_URL}/dashboard" 
+                     style="background: #4f46e5; color: white; padding: 8px 16px; text-decoration: none; border-radius: 4px;">
+                    View Dashboard
+                </a></p>
+            </div>
+        `;
+
+        await messaging.createEmail(
+            ID.unique(),
+            subject,
+            htmlContent,
+            [],
+            [urlDoc.userId],
+            [],
+            [],
+            [],
+            [],
+            false,
+            true,
+            null
+        );
+
+        await databases.createDocument(
+            process.env.DATABASE_ID,
+            process.env.NOTIFICATIONS_COLLECTION_ID,
+            ID.unique(),
+            {
+                userId: urlDoc.userId,
+                type: 'tls_expiry',
+                message: `TLS certificate for ${urlDoc.url} expires in ${tlsInfo.daysUntilExpiry} days`,
+                urlId: urlDoc.$id,
+                url: urlDoc.url,
+                timestamp: new Date().toISOString(),
+                read: false
+            }
+        );
+
+        console.log(`TLS expiry notification sent to ${userEmail} for URL ${urlDoc.url}`);
+    } catch (error) {
+        console.error('Failed to send TLS expiry notification:', error);
+    }
 }

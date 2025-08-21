@@ -301,6 +301,38 @@
 					"array": false,
 					"format": "",
 					"default": null
+				},
+				{
+					"key": "tlsMonitoring",
+					"type": "boolean",
+					"required": false,
+					"array": false,
+					"default": false
+				},
+				{
+					"key": "tlsExpiryDate",
+					"type": "datetime",
+					"required": false,
+					"array": false,
+					"format": "",
+					"default": null
+				},
+				{
+					"key": "tlsDaysUntilExpiry",
+					"type": "integer",
+					"required": false,
+					"array": false,
+					"min": -9223372036854775808,
+					"max": 9223372036854775807,
+					"default": null
+				},
+				{
+					"key": "tlsIssuer",
+					"type": "string",
+					"required": false,
+					"array": false,
+					"size": 255,
+					"default": null
 				}
 			],
 			"indexes": [

@@ -25,6 +25,10 @@ export type PingURLDatabase = {
     nextPingTime?: string | null;
     shardKey?: number;          // Default: 0
     lastError?: string;
+    tlsMonitoring?: boolean;
+    tlsExpiryDate?: string | null;
+    tlsDaysUntilExpiry?: number | null;
+    tlsIssuer?: string | null;
     
     // Appwrite system fields
     $id?: string;

@@ -385,6 +385,23 @@
 								<div class="text-primary text-lg font-bold">{url.pingInterval || 15}</div>
 								<div class="text-base-content/50 text-xs">minutes</div>
 							</div>
+
+							<!-- TLS Certificate Stat Card for mobile -->
+							{#if url.tlsMonitoring && url.tlsExpiryDate}
+								<div class="bg-base-200/80 border-base-300/30 rounded-lg border p-3 text-center">
+									<div class="text-base-content/60 text-xs">TLS Certificate</div>
+									<div
+										class="text-lg font-bold"
+										class:text-success={(url.tlsDaysUntilExpiry ?? 0) > 30}
+										class:text-warning={(url.tlsDaysUntilExpiry ?? 0) <= 30 &&
+											(url.tlsDaysUntilExpiry ?? 0) > 7}
+										class:text-error={(url.tlsDaysUntilExpiry ?? 0) <= 7}
+									>
+										{url.tlsDaysUntilExpiry} days
+									</div>
+									<div class="text-base-content/50 text-xs">until expiry</div>
+								</div>
+							{/if}
 						</div>
 					</div>
 				</div>
@@ -430,6 +447,23 @@
 					<div class="stat-value text-primary">{url.pingInterval || 15}</div>
 					<div class="stat-desc">minutes</div>
 				</div>
+
+				<!-- TLS Certificate Stat Card here -->
+				{#if url.tlsMonitoring && url.tlsExpiryDate}
+					<div class="stat bg-base-100 shadow-lg">
+						<div class="stat-title">TLS Certificate</div>
+						<div
+							class="stat-value text-sm"
+							class:text-success={(url.tlsDaysUntilExpiry ?? 0) > 30}
+							class:text-warning={(url.tlsDaysUntilExpiry ?? 0) <= 30 &&
+								(url.tlsDaysUntilExpiry ?? 0) > 7}
+							class:text-error={(url.tlsDaysUntilExpiry ?? 0) <= 7}
+						>
+							{url.tlsDaysUntilExpiry ?? 0} days
+						</div>
+						<div class="stat-desc">until expiry</div>
+					</div>
+				{/if}
 			</div>
 		{/if}
 

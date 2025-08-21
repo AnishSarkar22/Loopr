@@ -79,7 +79,8 @@ export const urlService = {
 		userId: string,
 		name?: string,
 		pingInterval?: number,
-		description?: string
+		description?: string,
+		tlsMonitoring: boolean = false
 	): Promise<PingURL> {
 		// Normalize URL (add https if missing)
 		const normalizedUrl = url.startsWith('http') ? url : `https://${url}`;
@@ -99,6 +100,7 @@ export const urlService = {
 			successCount: 0,
 			logs: JSON.stringify([]),
 			pingInterval: interval,
+			tlsMonitoring,
 			nextPingTime: null,
 			lastError: null,
 			shardKey: calculateShardKey(userId), // User-based sharding
